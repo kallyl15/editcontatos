@@ -1,0 +1,5 @@
+{
+  "name": "Editor de Contatos em Massa",
+  "description": "Edite contatos em massa e exporte para iOS/WhatsApp Business via vCard.",
+  "requestFramePermissions": []
+}
