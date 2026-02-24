@@ -7,7 +7,7 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Users, Edit3, Download, Smartphone, AlertTriangle,
   Check, ArrowRight, UserPlus, Info, Search, X,
-  Trash2, RotateCcw, ChevronDown, ChevronUp, Sparkles
+  Trash2, RotateCcw, ChevronDown, ChevronUp, Sparkles, Phone
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Contact } from './types';
@@ -139,6 +139,12 @@ export default function App() {
     [contacts]
   );
 
+  // Count contacts without phone
+  const noPhoneCount = useMemo(
+    () => contacts.filter((c) => !c.tel || c.tel.length === 0 || c.tel.every(t => !t.trim())).length,
+    [contacts]
+  );
+
   const handleGenerateFile = () => {
     if (contacts.length === 0) return;
     setStep(3);
@@ -186,8 +192,8 @@ export default function App() {
               <div
                 key={s}
                 className={`h-1 flex-1 rounded-full transition-all duration-500 ${s <= step
-                    ? 'bg-gradient-to-r from-indigo-500 to-purple-500'
-                    : 'bg-white/10'
+                  ? 'bg-gradient-to-r from-indigo-500 to-purple-500'
+                  : 'bg-white/10'
                   }`}
               />
             ))}
@@ -328,8 +334,8 @@ export default function App() {
                   <button
                     onClick={() => setApplyMode('all')}
                     className={`flex-1 py-2.5 rounded-xl text-sm font-semibold transition-all ${applyMode === 'all'
-                        ? 'bg-indigo-600 text-white shadow-lg'
-                        : 'text-white/50 hover:text-white/70'
+                      ? 'bg-indigo-600 text-white shadow-lg'
+                      : 'text-white/50 hover:text-white/70'
                       }`}
                   >
                     Renomear Todos
@@ -337,8 +343,8 @@ export default function App() {
                   <button
                     onClick={() => setApplyMode('individual')}
                     className={`flex-1 py-2.5 rounded-xl text-sm font-semibold transition-all ${applyMode === 'individual'
-                        ? 'bg-indigo-600 text-white shadow-lg'
-                        : 'text-white/50 hover:text-white/70'
+                      ? 'bg-indigo-600 text-white shadow-lg'
+                      : 'text-white/50 hover:text-white/70'
                       }`}
                   >
                     Editar Individual
@@ -374,8 +380,8 @@ export default function App() {
 
                       <label className="flex items-center gap-3 p-3 rounded-xl border border-white/5 bg-white/5 cursor-pointer hover:bg-white/10 transition-colors">
                         <div className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition-all ${autoNumber
-                            ? 'bg-indigo-600 border-indigo-500'
-                            : 'bg-transparent border-white/20'
+                          ? 'bg-indigo-600 border-indigo-500'
+                          : 'bg-transparent border-white/20'
                           }`}>
                           {autoNumber && <Check className="w-3 h-3 text-white" />}
                         </div>
@@ -455,8 +461,8 @@ export default function App() {
                         exit={{ opacity: 0, x: -100 }}
                         transition={{ delay: idx * 0.02 }}
                         className={`glass rounded-xl p-3.5 group transition-all ${contact.newName !== contact.originalName
-                            ? 'border-indigo-500/20 bg-indigo-500/5'
-                            : ''
+                          ? 'border-indigo-500/20 bg-indigo-500/5'
+                          : ''
                           }`}
                       >
                         {editingContactId === contact.id && applyMode === 'individual' ? (
@@ -471,9 +477,13 @@ export default function App() {
                               onKeyDown={(e) => { if (e.key === 'Enter') setEditingContactId(null); }}
                               className="w-full bg-white/10 border border-indigo-500/30 rounded-lg px-3 py-2 text-sm text-white focus:ring-2 focus:ring-indigo-500/30 transition-all"
                             />
-                            <p className="text-[11px] text-white/30">
-                              Original: {contact.originalName} • {contact.tel[0] || 'Sem número'}
-                            </p>
+                            <div className="flex items-center gap-1.5 text-[11px] text-white/30">
+                              <span>Original: {contact.originalName}</span>
+                              <span>•</span>
+                              <Phone className="w-3 h-3 text-green-400/50" />
+                              <span className="text-green-400/60">{contact.tel[0] || 'Sem número'}</span>
+                              {contact.tel.length > 1 && <span className="text-white/20">+{contact.tel.length - 1}</span>}
+                            </div>
                           </div>
                         ) : (
                           /* Display mode */
@@ -494,11 +504,17 @@ export default function App() {
                                   </span>
                                 )}
                               </div>
-                              <div className="text-[11px] text-white/30 truncate mt-0.5">
+                              <div className="flex items-center gap-1.5 text-[11px] mt-1">
                                 {contact.originalName !== contact.newName && (
                                   <span className="text-white/20 line-through mr-1">{contact.originalName}</span>
                                 )}
-                                {contact.tel[0] || 'Sem número'}
+                                <Phone className="w-3 h-3 text-green-400/50 shrink-0" />
+                                <span className="text-green-400/60 truncate">
+                                  {contact.tel[0] || <span className="text-red-400/60">Sem número!</span>}
+                                </span>
+                                {contact.tel.length > 1 && (
+                                  <span className="text-white/20 shrink-0">+{contact.tel.length - 1}</span>
+                                )}
                               </div>
                             </div>
                             <div className="flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
@@ -581,6 +597,30 @@ export default function App() {
                       <span className="text-indigo-400"> ({changedCount} alterado{changedCount !== 1 ? 's' : ''})</span>
                     )}
                   </p>
+                </div>
+
+                {/* Warning for contacts without phone */}
+                {noPhoneCount > 0 && (
+                  <div className="bg-amber-500/10 border border-amber-500/20 rounded-xl p-4 text-left flex items-start gap-3">
+                    <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="text-amber-200 text-sm font-semibold">{noPhoneCount} contato{noPhoneCount !== 1 ? 's' : ''} sem número</p>
+                      <p className="text-amber-200/60 text-xs mt-1">
+                        Contatos sem número de telefone não serão reconhecidos pelo iPhone para substituição/merge.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Info about phone numbers */}
+                <div className="bg-green-500/10 border border-green-500/20 rounded-xl p-4 text-left flex items-start gap-3">
+                  <Phone className="w-5 h-5 text-green-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-green-200 text-sm font-semibold">Números incluídos ✓</p>
+                    <p className="text-green-200/60 text-xs mt-1">
+                      O arquivo contém os números de telefone de cada contato. O iPhone usará o número para identificar e atualizar o contato existente.
+                    </p>
+                  </div>
                 </div>
 
                 {/* Download Button */}
