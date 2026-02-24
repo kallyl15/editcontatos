@@ -31,12 +31,11 @@ export const parseVCard = (vcfContent: string): Contact[] => {
     let name = '';
     const phones: string[] = [];
 
-    // Split card into lines, handling line folding (lines starting with space/tab are continuations)
+    // Split card into lines, handling line folding
     const rawLines = card.split(/\r?\n/);
     const lines: string[] = [];
     for (const line of rawLines) {
       if (line.startsWith(' ') || line.startsWith('\t')) {
-        // Continuation of previous line
         if (lines.length > 0) {
           lines[lines.length - 1] += line.substring(1);
         }
@@ -82,7 +81,6 @@ export const parseVCard = (vcfContent: string): Contact[] => {
       }
     }
 
-    // Only add if we have a name or phone
     if (name || phones.length > 0) {
       contacts.push({
         id: `imported-${Date.now()}-${index}-${Math.random().toString(36).substr(2, 5)}`,
@@ -118,21 +116,17 @@ export const generateVCard = (contacts: Contact[]): string => {
     const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
     const firstName = nameParts[0] || fn;
 
+    // Standard vCard 3.0 — no BOM, no exotic fields, maximum compatibility
     vcardString += 'BEGIN:VCARD\r\n';
     vcardString += 'VERSION:3.0\r\n';
-    vcardString += `PRODID:-//EditContatos//BR\r\n`;
     vcardString += `FN:${fn}\r\n`;
     vcardString += `N:${lastName};${firstName};;;\r\n`;
 
     if (contact.tel && contact.tel.length > 0) {
-      contact.tel.forEach((phone, phoneIndex) => {
+      contact.tel.forEach((phone) => {
         const normalized = normalizePhone(phone);
         if (normalized) {
-          if (phoneIndex === 0) {
-            vcardString += `TEL;TYPE=CELL,VOICE,pref:${normalized}\r\n`;
-          } else {
-            vcardString += `TEL;TYPE=CELL,VOICE:${normalized}\r\n`;
-          }
+          vcardString += `TEL;TYPE=CELL:${normalized}\r\n`;
         }
       });
     }
@@ -147,16 +141,14 @@ export const generateVCard = (contacts: Contact[]): string => {
  * Downloads or shares a vCard file.
  * Uses Web Share API on mobile (works on iOS Safari/Chrome), 
  * falls back to standard download on desktop.
- * Returns 'shared' | 'downloaded' | 'fallback' to indicate what happened.
  */
 export const downloadVCard = async (
   content: string,
   filename: string = 'contatos_atualizados.vcf'
 ): Promise<'shared' | 'downloaded' | 'fallback'> => {
-  const bom = '\uFEFF';
-  const fullContent = bom + content;
-  const blob = new Blob([fullContent], { type: 'text/vcard;charset=utf-8' });
-  const file = new File([blob], filename, { type: 'text/vcard;charset=utf-8' });
+  // NO BOM — it corrupts the BEGIN:VCARD header and breaks iOS/macOS import
+  const blob = new Blob([content], { type: 'text/vcard' });
+  const file = new File([blob], filename, { type: 'text/vcard' });
 
   // Method 1: Web Share API with file (works on iOS 15+, Android)
   if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -164,15 +156,12 @@ export const downloadVCard = async (
       await navigator.share({
         files: [file],
         title: 'Contatos Atualizados',
-        text: 'Abra este arquivo para atualizar seus contatos.',
       });
       return 'shared';
     } catch (err: any) {
-      // User cancelled the share — that's ok, don't fall through
       if (err?.name === 'AbortError') {
         return 'shared';
       }
-      // Share failed, try fallback
       console.warn('Web Share failed, trying fallback:', err);
     }
   }
@@ -196,7 +185,5 @@ export const downloadVCard = async (
     console.warn('Standard download failed:', err);
   }
 
-  // Method 3: Return fallback — the UI will show a visible link
   return 'fallback';
 };
-

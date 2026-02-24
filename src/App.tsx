@@ -188,9 +188,8 @@ export default function App() {
     const result = await downloadVCard(vcardContent, 'contatos_atualizados.vcf');
 
     if (result === 'fallback') {
-      // Create a visible blob URL as last resort
-      const bom = '\uFEFF';
-      const blob = new Blob([bom + vcardContent], { type: 'text/vcard;charset=utf-8' });
+      // Create a visible blob URL as last resort — NO BOM
+      const blob = new Blob([vcardContent], { type: 'text/vcard' });
       const url = URL.createObjectURL(blob);
       setFallbackUrl(url);
     }
