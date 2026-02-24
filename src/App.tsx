@@ -3,15 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Users, Edit3, Download, Smartphone, AlertTriangle,
   Check, ArrowRight, UserPlus, Info, Search, X,
-  Trash2, RotateCcw, ChevronDown, ChevronUp, Sparkles, Phone
+  Trash2, RotateCcw, Sparkles, Phone, Upload, FileUp
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Contact } from './types';
-import { generateVCard, downloadVCard } from './utils/vcard';
+import { generateVCard, downloadVCard, parseVCard, readFileAsText } from './utils/vcard';
 
 // Mock data for demo mode
 const MOCK_CONTACTS: { name: string[]; tel: string[] }[] = [
@@ -31,25 +31,65 @@ export default function App() {
   const [baseName, setBaseName] = useState('');
   const [autoNumber, setAutoNumber] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [isSupported, setIsSupported] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [editingContactId, setEditingContactId] = useState<string | null>(null);
-  const [showInstructions, setShowInstructions] = useState(false);
   const [applyMode, setApplyMode] = useState<'all' | 'individual'>('all');
+  const [isLoading, setIsLoading] = useState(false);
+  const [fallbackUrl, setFallbackUrl] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Check for API support on mount (FIX: was using useState instead of useEffect)
-  useEffect(() => {
-    if (!('contacts' in navigator && 'ContactsManager' in window)) {
-      setIsSupported(false);
-    }
+  // Check for Contact Picker API support
+  const isContactPickerSupported = useMemo(() => {
+    return 'contacts' in navigator && 'ContactsManager' in window;
   }, []);
 
-  const handleSelectContacts = async () => {
+  // Handle VCF file import
+  const handleFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setError(null);
+    setIsLoading(true);
+
+    try {
+      const content = await readFileAsText(file);
+      const parsed = parseVCard(content);
+
+      if (parsed.length === 0) {
+        setError('Nenhum contato encontrado no arquivo. Verifique se é um arquivo .vcf válido.');
+        setIsLoading(false);
+        return;
+      }
+
+      // Merge with existing contacts
+      setContacts((prev) => {
+        const existingPhones = new Set(prev.flatMap((c) => c.tel));
+        const uniqueNew = parsed.filter(
+          (nc) => nc.tel.length === 0 || !nc.tel.some((t) => existingPhones.has(t))
+        );
+        return [...prev, ...uniqueNew];
+      });
+
+      setStep(2);
+    } catch (err) {
+      console.error(err);
+      setError('Erro ao ler o arquivo. Verifique se é um arquivo .vcf válido.');
+    } finally {
+      setIsLoading(false);
+      // Reset file input so same file can be selected again
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+  };
+
+  // Handle Contact Picker API (if available)
+  const handleContactPicker = async () => {
+    if (!isContactPickerSupported) return;
     setError(null);
     try {
-      // @ts-ignore - navigator.contacts is experimental
+      // @ts-ignore
       const selectedContacts = await navigator.contacts.select(['name', 'tel'], { multiple: true });
-
       if (selectedContacts.length === 0) {
         setError('Nenhum contato selecionado.');
         return;
@@ -62,19 +102,18 @@ export default function App() {
         newName: c.name?.[0] || 'Sem Nome',
       }));
 
-      // FIX: Merge with existing contacts instead of replacing
       setContacts((prev) => {
         const existingPhones = new Set(prev.flatMap((c) => c.tel));
-        const uniqueNewContacts = newContacts.filter(
+        const uniqueNew = newContacts.filter(
           (nc) => !nc.tel.some((t) => existingPhones.has(t))
         );
-        return [...prev, ...uniqueNewContacts];
+        return [...prev, ...uniqueNew];
       });
 
       setStep(2);
     } catch (err) {
       console.error(err);
-      setError('Erro ao acessar contatos. Verifique se você concedeu permissão ou se o recurso está ativado.');
+      setError('Erro ao acessar contatos. Tente importar um arquivo .vcf.');
     }
   };
 
@@ -100,19 +139,16 @@ export default function App() {
     );
   }, [baseName, autoNumber]);
 
-  // Update individual contact name
   const updateContactName = useCallback((id: string, newName: string) => {
     setContacts((prev) =>
       prev.map((c) => (c.id === id ? { ...c, newName } : c))
     );
   }, []);
 
-  // Remove a contact
   const removeContact = useCallback((id: string) => {
     setContacts((prev) => prev.filter((c) => c.id !== id));
   }, []);
 
-  // Reset all names to original
   const resetAllNames = useCallback(() => {
     setContacts((prev) =>
       prev.map((c) => ({ ...c, newName: c.originalName }))
@@ -121,7 +157,6 @@ export default function App() {
     setAutoNumber(false);
   }, []);
 
-  // Filtered contacts for search
   const filteredContacts = useMemo(() => {
     if (!searchQuery.trim()) return contacts;
     const q = searchQuery.toLowerCase();
@@ -133,13 +168,11 @@ export default function App() {
     );
   }, [contacts, searchQuery]);
 
-  // Count changed contacts
   const changedCount = useMemo(
     () => contacts.filter((c) => c.newName !== c.originalName).length,
     [contacts]
   );
 
-  // Count contacts without phone
   const noPhoneCount = useMemo(
     () => contacts.filter((c) => !c.tel || c.tel.length === 0 || c.tel.every(t => !t.trim())).length,
     [contacts]
@@ -150,14 +183,16 @@ export default function App() {
     setStep(3);
   };
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
     const vcardContent = generateVCard(contacts);
-    downloadVCard(vcardContent, 'contatos_atualizados.vcf');
-  };
+    const result = await downloadVCard(vcardContent, 'contatos_atualizados.vcf');
 
-  const handleAddMore = async () => {
-    if (isSupported) {
-      await handleSelectContacts();
+    if (result === 'fallback') {
+      // Create a visible blob URL as last resort
+      const bom = '\uFEFF';
+      const blob = new Blob([bom + vcardContent], { type: 'text/vcard;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      setFallbackUrl(url);
     }
   };
 
@@ -168,6 +203,16 @@ export default function App() {
         {/* Background Gradient Orbs */}
         <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[500px] h-[500px] bg-indigo-600/20 rounded-full blur-[120px] pointer-events-none" />
         <div className="absolute bottom-0 right-0 w-[300px] h-[300px] bg-purple-600/15 rounded-full blur-[100px] pointer-events-none" />
+
+        {/* Hidden file input */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".vcf,text/vcard,text/x-vcard"
+          onChange={handleFileImport}
+          className="hidden"
+          id="file-input"
+        />
 
         {/* Header */}
         <header className="relative z-10 px-6 pt-14 pb-8">
@@ -223,54 +268,36 @@ export default function App() {
                     Renomeie em Massa
                   </h2>
                   <p className="text-white/50 text-sm leading-relaxed max-w-[280px] mx-auto">
-                    Selecione seus contatos, defina novos nomes e exporte um arquivo .vcf pronto para importar.
+                    Importe seus contatos, defina novos nomes e exporte um arquivo .vcf pronto para importar.
                   </p>
                 </div>
 
-                {/* iOS Warning */}
+                {/* How to export contacts guide */}
                 <div className="glass rounded-2xl p-5 space-y-3">
-                  <button
-                    onClick={() => setShowInstructions(!showInstructions)}
-                    className="w-full flex items-center justify-between"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="p-2 bg-amber-500/20 rounded-xl">
-                        <AlertTriangle className="w-4 h-4 text-amber-400" />
-                      </div>
-                      <span className="text-sm font-semibold text-amber-200">Instruções para iPhone</span>
+                  <div className="flex items-center gap-3 mb-1">
+                    <div className="p-2 bg-indigo-500/20 rounded-xl">
+                      <Info className="w-4 h-4 text-indigo-400" />
                     </div>
-                    {showInstructions ? (
-                      <ChevronUp className="w-4 h-4 text-white/40" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4 text-white/40" />
-                    )}
-                  </button>
-                  <AnimatePresence>
-                    {showInstructions && (
-                      <motion.div
-                        initial={{ height: 0, opacity: 0 }}
-                        animate={{ height: 'auto', opacity: 1 }}
-                        exit={{ height: 0, opacity: 0 }}
-                        transition={{ duration: 0.2 }}
-                        className="overflow-hidden"
-                      >
-                        <ol className="space-y-2 text-xs text-white/60 pl-1 pt-2 border-t border-white/5">
-                          <li className="flex items-center gap-2">
-                            <span className="w-5 h-5 rounded-full bg-white/10 flex items-center justify-center text-[10px] font-bold text-white/80">1</span>
-                            Ajustes {'>'} Safari {'>'} Avançado
-                          </li>
-                          <li className="flex items-center gap-2">
-                            <span className="w-5 h-5 rounded-full bg-white/10 flex items-center justify-center text-[10px] font-bold text-white/80">2</span>
-                            Feature Flags
-                          </li>
-                          <li className="flex items-center gap-2">
-                            <span className="w-5 h-5 rounded-full bg-white/10 flex items-center justify-center text-[10px] font-bold text-white/80">3</span>
-                            Ative "Contact Picker API"
-                          </li>
-                        </ol>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
+                    <span className="text-sm font-semibold text-white/80">Como exportar seus contatos</span>
+                  </div>
+                  <ol className="space-y-2 text-xs text-white/50 pl-1">
+                    <li className="flex items-start gap-2">
+                      <span className="w-5 h-5 rounded-full bg-white/10 flex items-center justify-center text-[10px] font-bold text-white/80 shrink-0 mt-0.5">1</span>
+                      <span>Abra o app <strong className="text-white/70">Contatos</strong> no seu celular</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span className="w-5 h-5 rounded-full bg-white/10 flex items-center justify-center text-[10px] font-bold text-white/80 shrink-0 mt-0.5">2</span>
+                      <span><strong className="text-white/70">Selecione</strong> os contatos que deseja renomear</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span className="w-5 h-5 rounded-full bg-white/10 flex items-center justify-center text-[10px] font-bold text-white/80 shrink-0 mt-0.5">3</span>
+                      <span>Toque em <strong className="text-white/70">Compartilhar</strong> e escolha <strong className="text-white/70">"Salvar em Arquivos"</strong></span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span className="w-5 h-5 rounded-full bg-white/10 flex items-center justify-center text-[10px] font-bold text-white/80 shrink-0 mt-0.5">4</span>
+                      <span>Volte aqui e toque em <strong className="text-white/70">"Importar arquivo .vcf"</strong> abaixo</span>
+                    </li>
+                  </ol>
                 </div>
 
                 {/* Error */}
@@ -290,26 +317,47 @@ export default function App() {
 
                 {/* Actions */}
                 <div className="space-y-3 pt-2">
+                  {/* Primary: Import VCF file */}
                   <button
-                    id="btn-select-contacts"
-                    onClick={handleSelectContacts}
-                    disabled={!isSupported}
-                    className="w-full bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 active:scale-[0.97] transition-all text-white font-semibold py-4 px-6 rounded-2xl shadow-xl shadow-indigo-500/20 flex items-center justify-center gap-3 disabled:opacity-40 disabled:cursor-not-allowed pulse-glow"
+                    id="btn-import-vcf"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isLoading}
+                    className="w-full bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 active:scale-[0.97] transition-all text-white font-semibold py-4 px-6 rounded-2xl shadow-xl shadow-indigo-500/20 flex items-center justify-center gap-3 disabled:opacity-50 pulse-glow"
                   >
-                    <UserPlus className="w-5 h-5" />
-                    Selecionar Contatos
+                    {isLoading ? (
+                      <>
+                        <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                        Importando...
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="w-5 h-5" />
+                        Importar arquivo .vcf
+                      </>
+                    )}
                   </button>
 
-                  {!isSupported && (
+                  {/* Secondary: Contact Picker (if available) */}
+                  {isContactPickerSupported && (
                     <button
-                      id="btn-demo-mode"
-                      onClick={handleDemoMode}
+                      id="btn-contact-picker"
+                      onClick={handleContactPicker}
                       className="w-full glass text-white/70 hover:text-white font-medium py-3.5 px-6 rounded-2xl flex items-center justify-center gap-2 text-sm transition-all hover:bg-white/10"
                     >
-                      <Info className="w-4 h-4" />
-                      Modo Demo (Teste no PC)
+                      <UserPlus className="w-4 h-4" />
+                      Selecionar da agenda (experimental)
                     </button>
                   )}
+
+                  {/* Demo mode */}
+                  <button
+                    id="btn-demo-mode"
+                    onClick={handleDemoMode}
+                    className="w-full glass text-white/50 hover:text-white/70 font-medium py-3 px-6 rounded-2xl flex items-center justify-center gap-2 text-xs transition-all hover:bg-white/10"
+                  >
+                    <Info className="w-3.5 h-3.5" />
+                    Modo Demo (testar sem contatos)
+                  </button>
                 </div>
 
                 <p className="text-center text-[11px] text-white/25 mt-8 leading-relaxed">
@@ -542,16 +590,16 @@ export default function App() {
 
                 {/* Bottom Actions */}
                 <div className="pt-2 space-y-3 pb-4">
-                  {isSupported && (
-                    <button
-                      id="btn-add-more"
-                      onClick={handleAddMore}
-                      className="w-full glass text-white/50 hover:text-white/70 font-medium py-3 px-4 rounded-xl flex items-center justify-center gap-2 text-sm transition-all hover:bg-white/10"
-                    >
-                      <UserPlus className="w-4 h-4" />
-                      Selecionar mais contatos
-                    </button>
-                  )}
+                  {/* Import more */}
+                  <button
+                    id="btn-import-more"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-full glass text-white/50 hover:text-white/70 font-medium py-3 px-4 rounded-xl flex items-center justify-center gap-2 text-sm transition-all hover:bg-white/10"
+                  >
+                    <FileUp className="w-4 h-4" />
+                    Importar mais contatos
+                  </button>
+
                   <button
                     id="btn-generate"
                     onClick={handleGenerateFile}
@@ -579,7 +627,7 @@ export default function App() {
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.95 }}
                 transition={{ duration: 0.3 }}
-                className="space-y-8 text-center py-6"
+                className="space-y-6 text-center py-6"
               >
                 {/* Success Icon */}
                 <div className="relative w-24 h-24 mx-auto">
@@ -623,15 +671,32 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Download Button */}
+                {/* Download / Share Button */}
                 <button
                   id="btn-download"
                   onClick={handleDownload}
                   className="w-full bg-gradient-to-r from-green-600 to-emerald-500 hover:from-green-500 hover:to-emerald-400 active:scale-[0.97] transition-all text-white font-bold py-5 px-6 rounded-2xl shadow-2xl shadow-green-500/20 flex items-center justify-center gap-3 text-lg pulse-glow"
                 >
                   <Download className="w-6 h-6" />
-                  Baixar Arquivo .vcf
+                  Compartilhar / Baixar .vcf
                 </button>
+
+                {/* Fallback: visible download link for iOS */}
+                {fallbackUrl && (
+                  <div className="bg-indigo-500/10 border border-indigo-500/20 rounded-xl p-4 space-y-3">
+                    <p className="text-indigo-200 text-sm">Se o botão acima não funcionou, toque no link abaixo:</p>
+                    <a
+                      href={fallbackUrl}
+                      download="contatos_atualizados.vcf"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block w-full bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-4 px-6 rounded-xl text-center transition-all"
+                    >
+                      📎 Toque aqui para baixar o arquivo
+                    </a>
+                    <p className="text-white/30 text-xs">Caso apareça um erro, segure o link e escolha "Baixar arquivo vinculado".</p>
+                  </div>
+                )}
 
                 {/* Instructions */}
                 <div className="glass rounded-2xl p-6 text-left space-y-4">
