@@ -1,22 +1,30 @@
 import { Contact } from '../types';
 
 /**
- * Normalizes a phone number for vCard by removing spaces, dashes, 
- * parentheses, and dots, keeping only digits and leading +.
+ * Normalizes a phone number by removing spaces, dashes, parentheses, dots.
  */
 const normalizePhone = (phone: string): string => {
   const trimmed = phone.trim();
   if (!trimmed) return '';
-
   const hasPlus = trimmed.startsWith('+');
   const digits = trimmed.replace(/[^\d]/g, '');
-
   return hasPlus ? `+${digits}` : digits;
 };
 
 /**
+ * Extracts a field value from a vCard line.
+ * Handles parameters like FN;CHARSET=UTF-8:Name
+ */
+const extractFieldValue = (line: string): string => {
+  const colonIdx = line.indexOf(':');
+  if (colonIdx === -1) return '';
+  return line.substring(colonIdx + 1).trim();
+};
+
+/**
  * Parses a .vcf file content and extracts contacts.
- * Supports vCard 2.1, 3.0, and 4.0 formats.
+ * PRESERVES the raw vCard text for each contact so we can
+ * modify only the name and keep UID + all other fields intact.
  */
 export const parseVCard = (vcfContent: string): Contact[] => {
   const contacts: Contact[] = [];
@@ -24,60 +32,51 @@ export const parseVCard = (vcfContent: string): Contact[] => {
   // Remove BOM if present
   const content = vcfContent.replace(/^\uFEFF/, '');
 
-  // Split by BEGIN:VCARD to get individual cards
-  const cards = content.split(/BEGIN:VCARD/i).filter(c => c.trim());
+  // Split into individual vCard blocks (keeping BEGIN:VCARD and END:VCARD)
+  const regex = /(BEGIN:VCARD[\s\S]*?END:VCARD)/gi;
+  let match;
 
-  cards.forEach((card, index) => {
+  let index = 0;
+  while ((match = regex.exec(content)) !== null) {
+    const rawBlock = match[1].trim();
     let name = '';
     const phones: string[] = [];
 
-    // Split card into lines, handling line folding
-    const rawLines = card.split(/\r?\n/);
+    // Unfold lines (continuation lines start with space/tab)
+    const rawLines = rawBlock.split(/\r?\n/);
     const lines: string[] = [];
     for (const line of rawLines) {
-      if (line.startsWith(' ') || line.startsWith('\t')) {
-        if (lines.length > 0) {
-          lines[lines.length - 1] += line.substring(1);
-        }
+      if ((line.startsWith(' ') || line.startsWith('\t')) && lines.length > 0) {
+        lines[lines.length - 1] += line.substring(1);
       } else {
         lines.push(line);
       }
     }
 
     for (const line of lines) {
-      const trimmedLine = line.trim();
-      if (!trimmedLine) continue;
+      const trimmed = line.trim();
+      if (!trimmed) continue;
 
-      // Extract FN (Full Name)
-      if (/^FN[;:]/i.test(trimmedLine)) {
-        const colonIdx = trimmedLine.indexOf(':');
-        if (colonIdx !== -1) {
-          name = trimmedLine.substring(colonIdx + 1).trim();
+      // Extract FN
+      if (/^FN[;:]/i.test(trimmed)) {
+        name = extractFieldValue(trimmed);
+      }
+
+      // Extract N as fallback name
+      if (!name && /^N[;:]/i.test(trimmed) && !/^NOTE/i.test(trimmed)) {
+        const val = extractFieldValue(trimmed);
+        const parts = val.split(';');
+        const lastName = (parts[0] || '').trim();
+        const firstName = (parts[1] || '').trim();
+        if (firstName || lastName) {
+          name = [firstName, lastName].filter(Boolean).join(' ');
         }
       }
 
-      // Extract N (Structured Name) as fallback
-      if (!name && /^N[;:]/i.test(trimmedLine)) {
-        const colonIdx = trimmedLine.indexOf(':');
-        if (colonIdx !== -1) {
-          const parts = trimmedLine.substring(colonIdx + 1).split(';');
-          const lastName = (parts[0] || '').trim();
-          const firstName = (parts[1] || '').trim();
-          if (firstName || lastName) {
-            name = [firstName, lastName].filter(Boolean).join(' ');
-          }
-        }
-      }
-
-      // Extract TEL (Phone numbers)
-      if (/^TEL[;:]/i.test(trimmedLine)) {
-        const colonIdx = trimmedLine.indexOf(':');
-        if (colonIdx !== -1) {
-          const phone = trimmedLine.substring(colonIdx + 1).trim();
-          if (phone) {
-            phones.push(phone);
-          }
-        }
+      // Extract TEL
+      if (/^TEL[;:]/i.test(trimmed)) {
+        const phone = extractFieldValue(trimmed);
+        if (phone) phones.push(phone);
       }
     }
 
@@ -87,9 +86,11 @@ export const parseVCard = (vcfContent: string): Contact[] => {
         originalName: name || 'Sem Nome',
         tel: phones,
         newName: name || 'Sem Nome',
+        rawVCard: rawBlock,
       });
+      index++;
     }
-  });
+  }
 
   return contacts;
 };
@@ -106,51 +107,121 @@ export const readFileAsText = (file: File): Promise<string> => {
   });
 };
 
+/**
+ * Replaces the FN and N fields in a raw vCard block with a new name.
+ * Preserves ALL other fields (UID, TEL, EMAIL, PHOTO, etc.)
+ */
+const replaceNameInRawVCard = (rawVCard: string, newName: string): string => {
+  const lines = rawVCard.split(/\r?\n/);
+  const newLines: string[] = [];
+  let fnReplaced = false;
+  let nReplaced = false;
+
+  // Build new N field
+  const nameParts = newName.split(' ');
+  const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
+  const firstName = nameParts[0] || newName;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+
+    // Replace FN line
+    if (/^FN[;:]/i.test(trimmed)) {
+      newLines.push(`FN:${newName}`);
+      fnReplaced = true;
+      continue;
+    }
+
+    // Replace N line
+    if (/^N[;:]/i.test(trimmed) && !/^NOTE/i.test(trimmed)) {
+      newLines.push(`N:${lastName};${firstName};;;`);
+      nReplaced = true;
+      continue;
+    }
+
+    newLines.push(line);
+  }
+
+  // If FN or N weren't found, add them after VERSION line
+  if (!fnReplaced || !nReplaced) {
+    const result: string[] = [];
+    for (const line of newLines) {
+      result.push(line);
+      if (/^VERSION/i.test(line.trim())) {
+        if (!fnReplaced) {
+          result.push(`FN:${newName}`);
+          fnReplaced = true;
+        }
+        if (!nReplaced) {
+          result.push(`N:${lastName};${firstName};;;`);
+          nReplaced = true;
+        }
+      }
+    }
+    return result.join('\r\n');
+  }
+
+  return newLines.join('\r\n');
+};
+
+/**
+ * Generates vCard content from contacts.
+ * If a contact has rawVCard (from import), modifies only the name in the original.
+ * If no rawVCard (demo/picker), creates a new vCard block.
+ */
 export const generateVCard = (contacts: Contact[]): string => {
-  let vcardString = '';
+  const blocks: string[] = [];
 
   contacts.forEach((contact) => {
     const fn = contact.newName?.trim() || contact.originalName;
 
-    const nameParts = fn.split(' ');
-    const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
-    const firstName = nameParts[0] || fn;
+    if (contact.rawVCard) {
+      // PRESERVE the original vCard, just replace the name
+      blocks.push(replaceNameInRawVCard(contact.rawVCard, fn));
+    } else {
+      // Create new vCard (for demo/picker contacts without raw data)
+      const nameParts = fn.split(' ');
+      const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
+      const firstName = nameParts[0] || fn;
 
-    // Standard vCard 3.0 — no BOM, no exotic fields, maximum compatibility
-    vcardString += 'BEGIN:VCARD\r\n';
-    vcardString += 'VERSION:3.0\r\n';
-    vcardString += `FN:${fn}\r\n`;
-    vcardString += `N:${lastName};${firstName};;;\r\n`;
+      let vcardString = '';
+      vcardString += 'BEGIN:VCARD\r\n';
+      vcardString += 'VERSION:3.0\r\n';
+      vcardString += `FN:${fn}\r\n`;
+      vcardString += `N:${lastName};${firstName};;;\r\n`;
 
-    if (contact.tel && contact.tel.length > 0) {
-      contact.tel.forEach((phone) => {
-        const normalized = normalizePhone(phone);
-        if (normalized) {
-          vcardString += `TEL;TYPE=CELL:${normalized}\r\n`;
-        }
-      });
+      if (contact.tel && contact.tel.length > 0) {
+        contact.tel.forEach((phone) => {
+          const normalized = normalizePhone(phone);
+          if (normalized) {
+            vcardString += `TEL;TYPE=CELL:${normalized}\r\n`;
+          }
+        });
+      }
+
+      vcardString += 'END:VCARD\r\n';
+      blocks.push(vcardString);
     }
-
-    vcardString += 'END:VCARD\r\n';
   });
 
-  return vcardString;
+  // Ensure each block ends with proper line ending before joining
+  return blocks.map(b => {
+    const trimmed = b.trimEnd();
+    return trimmed + '\r\n';
+  }).join('');
 };
 
 /**
  * Downloads or shares a vCard file.
- * Uses Web Share API on mobile (works on iOS Safari/Chrome), 
- * falls back to standard download on desktop.
  */
 export const downloadVCard = async (
   content: string,
   filename: string = 'contatos_atualizados.vcf'
 ): Promise<'shared' | 'downloaded' | 'fallback'> => {
-  // NO BOM — it corrupts the BEGIN:VCARD header and breaks iOS/macOS import
   const blob = new Blob([content], { type: 'text/vcard' });
   const file = new File([blob], filename, { type: 'text/vcard' });
 
-  // Method 1: Web Share API with file (works on iOS 15+, Android)
+  // Method 1: Web Share API (iOS 15+, Android)
   if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
     try {
       await navigator.share({
@@ -159,14 +230,12 @@ export const downloadVCard = async (
       });
       return 'shared';
     } catch (err: any) {
-      if (err?.name === 'AbortError') {
-        return 'shared';
-      }
-      console.warn('Web Share failed, trying fallback:', err);
+      if (err?.name === 'AbortError') return 'shared';
+      console.warn('Web Share failed:', err);
     }
   }
 
-  // Method 2: Standard download (works on desktop and Android Chrome)
+  // Method 2: Standard download
   try {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -175,7 +244,6 @@ export const downloadVCard = async (
     link.style.display = 'none';
     document.body.appendChild(link);
     link.click();
-
     setTimeout(() => {
       document.body.removeChild(link);
       URL.revokeObjectURL(url);

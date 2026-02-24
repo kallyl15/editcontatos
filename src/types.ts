@@ -2,7 +2,9 @@ export interface Contact {
   originalName: string;
   tel: string[];
   newName?: string;
-  id: string; // Unique ID for React keys
+  id: string;
+  /** The original raw vCard text block — preserved to keep UID and all fields */
+  rawVCard?: string;
 }
 
 export interface ContactPickerResult {
