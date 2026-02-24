@@ -1,26 +1,30 @@
-import { Contact } from './types';
+import { Contact } from '../types';
 
 export const generateVCard = (contacts: Contact[]): string => {
   let vcardString = '';
 
   contacts.forEach((contact) => {
-    // Use the new name if available, otherwise fallback to original (though UI enforces edit)
-    const fn = contact.newName || contact.originalName;
+    const fn = contact.newName?.trim() || contact.originalName;
     
-    // vCard 3.0 format
-    vcardString += 'BEGIN:VCARD\n';
-    vcardString += 'VERSION:3.0\n';
-    vcardString += `FN:${fn}\n`;
+    // Split name for N field (vCard spec: Last;First;Middle;Prefix;Suffix)
+    const nameParts = fn.split(' ');
+    const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
+    const firstName = nameParts[0] || fn;
+
+    vcardString += 'BEGIN:VCARD\r\n';
+    vcardString += 'VERSION:3.0\r\n';
+    vcardString += `FN:${fn}\r\n`;
+    vcardString += `N:${lastName};${firstName};;;\r\n`;
     
-    // Add all phone numbers
     if (contact.tel && contact.tel.length > 0) {
       contact.tel.forEach((phone) => {
-        // Clean phone number if needed, but usually raw is fine for vCard
-        vcardString += `TEL;TYPE=CELL:${phone}\n`;
+        if (phone && phone.trim()) {
+          vcardString += `TEL;TYPE=CELL:${phone.trim()}\r\n`;
+        }
       });
     }
     
-    vcardString += 'END:VCARD\n';
+    vcardString += 'END:VCARD\r\n';
   });
 
   return vcardString;
@@ -33,10 +37,13 @@ export const downloadVCard = (content: string, filename: string = 'contatos_atua
   
   link.href = url;
   link.download = filename;
+  link.style.display = 'none';
   document.body.appendChild(link);
   link.click();
   
-  // Cleanup
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  // Cleanup after small delay
+  setTimeout(() => {
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }, 100);
 };

@@ -3,19 +3,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useMemo } from 'react';
-import { Users, Edit3, Download, Smartphone, AlertTriangle, Check, ArrowRight, UserPlus, Info } from 'lucide-react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
+import {
+  Users, Edit3, Download, Smartphone, AlertTriangle,
+  Check, ArrowRight, UserPlus, Info, Search, X,
+  Trash2, RotateCcw, ChevronDown, ChevronUp, Sparkles
+} from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Contact } from './types';
 import { generateVCard, downloadVCard } from './utils/vcard';
 
 // Mock data for demo mode
-const MOCK_CONTACTS = [
+const MOCK_CONTACTS: { name: string[]; tel: string[] }[] = [
   { name: ['João Silva'], tel: ['+55 11 99999-0001'] },
   { name: ['Maria Oliveira'], tel: ['+55 21 98888-0002'] },
   { name: ['Carlos Souza'], tel: ['+55 31 97777-0003'] },
   { name: ['Ana Pereira'], tel: ['+55 41 96666-0004'] },
   { name: ['Pedro Santos'], tel: ['+55 51 95555-0005'] },
+  { name: ['Fernanda Lima'], tel: ['+55 61 94444-0006'] },
+  { name: ['Lucas Costa'], tel: ['+55 71 93333-0007'] },
+  { name: ['Juliana Rocha'], tel: ['+55 81 92222-0008'] },
 ];
 
 export default function App() {
@@ -25,33 +32,45 @@ export default function App() {
   const [autoNumber, setAutoNumber] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isSupported, setIsSupported] = useState(true);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [editingContactId, setEditingContactId] = useState<string | null>(null);
+  const [showInstructions, setShowInstructions] = useState(false);
+  const [applyMode, setApplyMode] = useState<'all' | 'individual'>('all');
 
-  // Check for API support on mount
-  useState(() => {
+  // Check for API support on mount (FIX: was using useState instead of useEffect)
+  useEffect(() => {
     if (!('contacts' in navigator && 'ContactsManager' in window)) {
       setIsSupported(false);
     }
-  });
+  }, []);
 
   const handleSelectContacts = async () => {
     setError(null);
     try {
       // @ts-ignore - navigator.contacts is experimental
       const selectedContacts = await navigator.contacts.select(['name', 'tel'], { multiple: true });
-      
+
       if (selectedContacts.length === 0) {
         setError('Nenhum contato selecionado.');
         return;
       }
 
-      const formattedContacts: Contact[] = selectedContacts.map((c: any, index: number) => ({
-        id: `contact-${index}-${Date.now()}`,
+      const newContacts: Contact[] = selectedContacts.map((c: any, index: number) => ({
+        id: `contact-${Date.now()}-${index}-${Math.random().toString(36).substr(2, 5)}`,
         originalName: c.name?.[0] || 'Sem Nome',
         tel: c.tel || [],
         newName: c.name?.[0] || 'Sem Nome',
       }));
 
-      setContacts(formattedContacts);
+      // FIX: Merge with existing contacts instead of replacing
+      setContacts((prev) => {
+        const existingPhones = new Set(prev.flatMap((c) => c.tel));
+        const uniqueNewContacts = newContacts.filter(
+          (nc) => !nc.tel.some((t) => existingPhones.has(t))
+        );
+        return [...prev, ...uniqueNewContacts];
+      });
+
       setStep(2);
     } catch (err) {
       console.error(err);
@@ -61,7 +80,7 @@ export default function App() {
 
   const handleDemoMode = () => {
     const formattedContacts: Contact[] = MOCK_CONTACTS.map((c, index) => ({
-      id: `mock-${index}`,
+      id: `mock-${Date.now()}-${index}`,
       originalName: c.name[0],
       tel: c.tel,
       newName: c.name[0],
@@ -70,199 +89,465 @@ export default function App() {
     setStep(2);
   };
 
-  // Live Preview Logic
-  const processedContacts = useMemo(() => {
-    if (!baseName) return contacts;
+  // Apply base name to all contacts
+  const applyBaseNameToAll = useCallback(() => {
+    if (!baseName.trim()) return;
+    setContacts((prev) =>
+      prev.map((contact, index) => ({
+        ...contact,
+        newName: autoNumber ? `${baseName.trim()} ${index + 1}` : baseName.trim(),
+      }))
+    );
+  }, [baseName, autoNumber]);
 
-    return contacts.map((contact, index) => {
-      let newName = baseName;
-      if (autoNumber) {
-        newName = `${baseName} ${index + 1}`;
-      }
-      return { ...contact, newName };
-    });
-  }, [contacts, baseName, autoNumber]);
+  // Update individual contact name
+  const updateContactName = useCallback((id: string, newName: string) => {
+    setContacts((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, newName } : c))
+    );
+  }, []);
+
+  // Remove a contact
+  const removeContact = useCallback((id: string) => {
+    setContacts((prev) => prev.filter((c) => c.id !== id));
+  }, []);
+
+  // Reset all names to original
+  const resetAllNames = useCallback(() => {
+    setContacts((prev) =>
+      prev.map((c) => ({ ...c, newName: c.originalName }))
+    );
+    setBaseName('');
+    setAutoNumber(false);
+  }, []);
+
+  // Filtered contacts for search
+  const filteredContacts = useMemo(() => {
+    if (!searchQuery.trim()) return contacts;
+    const q = searchQuery.toLowerCase();
+    return contacts.filter(
+      (c) =>
+        c.originalName.toLowerCase().includes(q) ||
+        c.newName?.toLowerCase().includes(q) ||
+        c.tel.some((t) => t.includes(q))
+    );
+  }, [contacts, searchQuery]);
+
+  // Count changed contacts
+  const changedCount = useMemo(
+    () => contacts.filter((c) => c.newName !== c.originalName).length,
+    [contacts]
+  );
 
   const handleGenerateFile = () => {
-    if (processedContacts.length === 0) return;
+    if (contacts.length === 0) return;
     setStep(3);
   };
 
   const handleDownload = () => {
-    const vcardContent = generateVCard(processedContacts);
+    const vcardContent = generateVCard(contacts);
     downloadVCard(vcardContent, 'contatos_atualizados.vcf');
   };
 
+  const handleAddMore = async () => {
+    if (isSupported) {
+      await handleSelectContacts();
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans selection:bg-indigo-100 selection:text-indigo-900">
-      <div className="max-w-md mx-auto min-h-screen flex flex-col bg-white shadow-xl overflow-hidden">
-        
+    <div className="min-h-screen bg-[#0f0f1a] text-white font-sans selection:bg-indigo-500/30 selection:text-white">
+      <div className="max-w-md mx-auto min-h-screen flex flex-col relative overflow-hidden">
+
+        {/* Background Gradient Orbs */}
+        <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[500px] h-[500px] bg-indigo-600/20 rounded-full blur-[120px] pointer-events-none" />
+        <div className="absolute bottom-0 right-0 w-[300px] h-[300px] bg-purple-600/15 rounded-full blur-[100px] pointer-events-none" />
+
         {/* Header */}
-        <header className="bg-indigo-600 text-white p-6 pt-12 pb-8 rounded-b-[2rem] shadow-lg z-10 relative">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2">
-              <div className="p-2 bg-white/20 rounded-lg backdrop-blur-sm">
-                <Users className="w-6 h-6 text-white" />
+        <header className="relative z-10 px-6 pt-14 pb-8">
+          <div className="flex items-center justify-between mb-6">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 bg-indigo-500/20 rounded-2xl border border-indigo-500/20">
+                <Users className="w-6 h-6 text-indigo-400" />
               </div>
-              <h1 className="text-xl font-bold tracking-tight">Editor em Massa</h1>
+              <div>
+                <h1 className="text-xl font-bold tracking-tight">EditContatos</h1>
+                <p className="text-xs text-white/40 font-medium">Editor em Massa</p>
+              </div>
             </div>
-            <div className="text-xs font-medium bg-indigo-500/50 px-3 py-1 rounded-full border border-indigo-400/30">
-              Passo {step} de 3
+            <div className="glass px-3.5 py-1.5 rounded-full text-xs font-semibold text-indigo-300">
+              {step}/3
             </div>
           </div>
-          <p className="text-indigo-100 text-sm leading-relaxed opacity-90">
-            Renomeie seus contatos de forma rápida e organizada para WhatsApp Business e iOS.
-          </p>
+
+          {/* Step Indicator */}
+          <div className="flex gap-2">
+            {[1, 2, 3].map((s) => (
+              <div
+                key={s}
+                className={`h-1 flex-1 rounded-full transition-all duration-500 ${s <= step
+                    ? 'bg-gradient-to-r from-indigo-500 to-purple-500'
+                    : 'bg-white/10'
+                  }`}
+              />
+            ))}
+          </div>
         </header>
 
         {/* Main Content */}
-        <main className="flex-1 p-6 relative">
+        <main className="flex-1 px-6 pb-8 relative z-10">
           <AnimatePresence mode="wait">
-            
-            {/* STEP 1: LANDING */}
+
+            {/* === STEP 1: LANDING === */}
             {step === 1 && (
               <motion.div
                 key="step1"
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -20 }}
+                transition={{ duration: 0.3 }}
                 className="space-y-6"
               >
-                {/* iOS Warning Card */}
-                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5 shadow-sm">
-                  <div className="flex items-start gap-3">
-                    <AlertTriangle className="w-6 h-6 text-amber-600 shrink-0 mt-0.5" />
-                    <div>
-                      <h3 className="font-semibold text-amber-900 text-sm mb-1">Usuários de iPhone (iOS)</h3>
-                      <p className="text-xs text-amber-800 leading-relaxed">
-                        Para usar esta ferramenta, você precisa ativar uma função experimental no Safari:
-                      </p>
-                      <ol className="mt-3 space-y-2 text-xs text-amber-900 font-medium">
-                        <li className="flex items-center gap-2">
-                          <span className="w-5 h-5 rounded-full bg-amber-200 flex items-center justify-center text-[10px]">1</span>
-                          Ajustes {'>'} Safari {'>'} Avançado
-                        </li>
-                        <li className="flex items-center gap-2">
-                          <span className="w-5 h-5 rounded-full bg-amber-200 flex items-center justify-center text-[10px]">2</span>
-                          Feature Flags
-                        </li>
-                        <li className="flex items-center gap-2">
-                          <span className="w-5 h-5 rounded-full bg-amber-200 flex items-center justify-center text-[10px]">3</span>
-                          Ative "Contact Picker API"
-                        </li>
-                      </ol>
-                    </div>
+                {/* Hero */}
+                <div className="text-center py-6">
+                  <div className="w-20 h-20 mx-auto mb-6 rounded-3xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center shadow-2xl shadow-indigo-500/30 float">
+                    <Edit3 className="w-9 h-9 text-white" />
                   </div>
+                  <h2 className="text-2xl font-extrabold gradient-text mb-2">
+                    Renomeie em Massa
+                  </h2>
+                  <p className="text-white/50 text-sm leading-relaxed max-w-[280px] mx-auto">
+                    Selecione seus contatos, defina novos nomes e exporte um arquivo .vcf pronto para importar.
+                  </p>
                 </div>
 
-                {error && (
-                  <div className="bg-red-50 border border-red-200 text-red-700 p-4 rounded-xl text-sm flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4" />
-                    {error}
-                  </div>
-                )}
-
-                <div className="space-y-3 pt-4">
+                {/* iOS Warning */}
+                <div className="glass rounded-2xl p-5 space-y-3">
                   <button
+                    onClick={() => setShowInstructions(!showInstructions)}
+                    className="w-full flex items-center justify-between"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="p-2 bg-amber-500/20 rounded-xl">
+                        <AlertTriangle className="w-4 h-4 text-amber-400" />
+                      </div>
+                      <span className="text-sm font-semibold text-amber-200">Instruções para iPhone</span>
+                    </div>
+                    {showInstructions ? (
+                      <ChevronUp className="w-4 h-4 text-white/40" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-white/40" />
+                    )}
+                  </button>
+                  <AnimatePresence>
+                    {showInstructions && (
+                      <motion.div
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: 'auto', opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        transition={{ duration: 0.2 }}
+                        className="overflow-hidden"
+                      >
+                        <ol className="space-y-2 text-xs text-white/60 pl-1 pt-2 border-t border-white/5">
+                          <li className="flex items-center gap-2">
+                            <span className="w-5 h-5 rounded-full bg-white/10 flex items-center justify-center text-[10px] font-bold text-white/80">1</span>
+                            Ajustes {'>'} Safari {'>'} Avançado
+                          </li>
+                          <li className="flex items-center gap-2">
+                            <span className="w-5 h-5 rounded-full bg-white/10 flex items-center justify-center text-[10px] font-bold text-white/80">2</span>
+                            Feature Flags
+                          </li>
+                          <li className="flex items-center gap-2">
+                            <span className="w-5 h-5 rounded-full bg-white/10 flex items-center justify-center text-[10px] font-bold text-white/80">3</span>
+                            Ative "Contact Picker API"
+                          </li>
+                        </ol>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+
+                {/* Error */}
+                <AnimatePresence>
+                  {error && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -10 }}
+                      className="bg-red-500/10 border border-red-500/20 text-red-300 p-4 rounded-xl text-sm flex items-center gap-2"
+                    >
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      {error}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
+                {/* Actions */}
+                <div className="space-y-3 pt-2">
+                  <button
+                    id="btn-select-contacts"
                     onClick={handleSelectContacts}
                     disabled={!isSupported}
-                    className="w-full bg-indigo-600 hover:bg-indigo-700 active:scale-95 transition-all text-white font-semibold py-4 px-6 rounded-xl shadow-indigo-200 shadow-lg flex items-center justify-center gap-3 disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 active:scale-[0.97] transition-all text-white font-semibold py-4 px-6 rounded-2xl shadow-xl shadow-indigo-500/20 flex items-center justify-center gap-3 disabled:opacity-40 disabled:cursor-not-allowed pulse-glow"
                   >
                     <UserPlus className="w-5 h-5" />
                     Selecionar Contatos
                   </button>
-                  
+
                   {!isSupported && (
                     <button
+                      id="btn-demo-mode"
                       onClick={handleDemoMode}
-                      className="w-full bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 font-medium py-3 px-6 rounded-xl flex items-center justify-center gap-2 text-sm transition-colors"
+                      className="w-full glass text-white/70 hover:text-white font-medium py-3.5 px-6 rounded-2xl flex items-center justify-center gap-2 text-sm transition-all hover:bg-white/10"
                     >
                       <Info className="w-4 h-4" />
                       Modo Demo (Teste no PC)
                     </button>
                   )}
                 </div>
-                
-                <p className="text-center text-xs text-slate-400 mt-8">
-                  Seus dados são processados apenas no seu dispositivo. Nenhuma informação é enviada para servidores.
+
+                <p className="text-center text-[11px] text-white/25 mt-8 leading-relaxed">
+                  🔒 Seus dados são processados apenas no seu dispositivo.<br />
+                  Nenhuma informação é enviada para servidores.
                 </p>
               </motion.div>
             )}
 
-            {/* STEP 2: EDITING */}
+            {/* === STEP 2: EDITING === */}
             {step === 2 && (
               <motion.div
                 key="step2"
                 initial={{ opacity: 0, x: 20 }}
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: -20 }}
-                className="space-y-6 h-full flex flex-col"
+                transition={{ duration: 0.3 }}
+                className="space-y-5 flex flex-col h-full"
               >
-                <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4 sticky top-0 z-20">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
-                      Novo Nome Base
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="text"
-                        value={baseName}
-                        onChange={(e) => setBaseName(e.target.value)}
-                        placeholder="Ex: Cliente VIP"
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all"
-                      />
-                      <Edit3 className="w-4 h-4 text-slate-400 absolute right-4 top-1/2 -translate-y-1/2" />
-                    </div>
-                  </div>
-
-                  <label className="flex items-center gap-3 p-3 rounded-xl border border-slate-100 bg-slate-50 cursor-pointer hover:bg-slate-100 transition-colors">
-                    <div className={`w-5 h-5 rounded border flex items-center justify-center transition-colors ${autoNumber ? 'bg-indigo-600 border-indigo-600' : 'bg-white border-slate-300'}`}>
-                      {autoNumber && <Check className="w-3.5 h-3.5 text-white" />}
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={autoNumber}
-                      onChange={(e) => setAutoNumber(e.target.checked)}
-                      className="hidden"
-                    />
-                    <span className="text-sm font-medium text-slate-700">Adicionar numeração (1, 2, 3...)</span>
-                  </label>
+                {/* Mode Switcher */}
+                <div className="glass rounded-2xl p-1 flex gap-1">
+                  <button
+                    onClick={() => setApplyMode('all')}
+                    className={`flex-1 py-2.5 rounded-xl text-sm font-semibold transition-all ${applyMode === 'all'
+                        ? 'bg-indigo-600 text-white shadow-lg'
+                        : 'text-white/50 hover:text-white/70'
+                      }`}
+                  >
+                    Renomear Todos
+                  </button>
+                  <button
+                    onClick={() => setApplyMode('individual')}
+                    className={`flex-1 py-2.5 rounded-xl text-sm font-semibold transition-all ${applyMode === 'individual'
+                        ? 'bg-indigo-600 text-white shadow-lg'
+                        : 'text-white/50 hover:text-white/70'
+                      }`}
+                  >
+                    Editar Individual
+                  </button>
                 </div>
 
-                <div className="flex-1 overflow-y-auto min-h-[300px] max-h-[50vh] pr-1 custom-scrollbar">
-                  <div className="flex items-center justify-between mb-2 px-1">
-                    <span className="text-xs font-semibold text-slate-400 uppercase">Preview ({processedContacts.length})</span>
-                  </div>
-                  <div className="space-y-2">
-                    {processedContacts.map((contact, idx) => (
-                      <div key={contact.id} className="bg-white border border-slate-100 rounded-xl p-3 flex items-center justify-between group hover:border-indigo-100 transition-colors">
-                        <div className="min-w-0">
-                          <div className="font-medium text-slate-900 truncate flex items-center gap-2">
-                            {contact.newName}
-                            {contact.newName !== contact.originalName && (
-                              <span className="text-[10px] bg-indigo-50 text-indigo-600 px-1.5 py-0.5 rounded border border-indigo-100">Novo</span>
-                            )}
-                          </div>
-                          <div className="text-xs text-slate-400 truncate mt-0.5">
-                            Original: {contact.originalName} • {contact.tel[0] || 'Sem número'}
-                          </div>
+                {/* Batch Rename Panel */}
+                <AnimatePresence mode="wait">
+                  {applyMode === 'all' && (
+                    <motion.div
+                      key="batch"
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: 'auto' }}
+                      exit={{ opacity: 0, height: 0 }}
+                      className="glass-strong rounded-2xl p-5 space-y-4 overflow-hidden"
+                    >
+                      <div>
+                        <label className="block text-[11px] font-semibold text-white/40 uppercase tracking-widest mb-2">
+                          Nome Base
+                        </label>
+                        <div className="relative">
+                          <input
+                            id="input-base-name"
+                            type="text"
+                            value={baseName}
+                            onChange={(e) => setBaseName(e.target.value)}
+                            placeholder="Ex: Cliente VIP"
+                            className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white placeholder:text-white/25 focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500/50 transition-all"
+                          />
+                          <Edit3 className="w-4 h-4 text-white/20 absolute right-4 top-1/2 -translate-y-1/2" />
                         </div>
                       </div>
-                    ))}
+
+                      <label className="flex items-center gap-3 p-3 rounded-xl border border-white/5 bg-white/5 cursor-pointer hover:bg-white/10 transition-colors">
+                        <div className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition-all ${autoNumber
+                            ? 'bg-indigo-600 border-indigo-500'
+                            : 'bg-transparent border-white/20'
+                          }`}>
+                          {autoNumber && <Check className="w-3 h-3 text-white" />}
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={autoNumber}
+                          onChange={(e) => setAutoNumber(e.target.checked)}
+                          className="hidden"
+                        />
+                        <span className="text-sm font-medium text-white/70">Adicionar numeração (1, 2, 3...)</span>
+                      </label>
+
+                      <button
+                        id="btn-apply-all"
+                        onClick={applyBaseNameToAll}
+                        disabled={!baseName.trim()}
+                        className="w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-30 disabled:cursor-not-allowed text-white font-semibold py-3 px-4 rounded-xl transition-all flex items-center justify-center gap-2 text-sm active:scale-[0.97]"
+                      >
+                        <Sparkles className="w-4 h-4" />
+                        Aplicar Nome a Todos
+                      </button>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
+                {/* Search & Stats */}
+                <div className="flex items-center gap-3">
+                  <div className="flex-1 relative">
+                    <Search className="w-4 h-4 text-white/30 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      id="input-search"
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Buscar contato..."
+                      className="w-full bg-white/5 border border-white/10 rounded-xl pl-9 pr-4 py-2.5 text-sm text-white placeholder:text-white/25 focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500/50 transition-all"
+                    />
+                    {searchQuery && (
+                      <button
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-3 top-1/2 -translate-y-1/2"
+                      >
+                        <X className="w-3.5 h-3.5 text-white/30 hover:text-white/60" />
+                      </button>
+                    )}
                   </div>
+                  <button
+                    onClick={resetAllNames}
+                    className="p-2.5 glass rounded-xl hover:bg-white/10 transition-colors"
+                    title="Resetar nomes"
+                  >
+                    <RotateCcw className="w-4 h-4 text-white/40" />
+                  </button>
                 </div>
 
-                <div className="pt-2 sticky bottom-0 bg-white pb-6">
+                {/* Stats bar */}
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[11px] font-semibold text-white/30 uppercase tracking-wider">
+                    {filteredContacts.length} contato{filteredContacts.length !== 1 ? 's' : ''}
+                  </span>
+                  {changedCount > 0 && (
+                    <span className="text-[11px] font-semibold text-indigo-400">
+                      {changedCount} alterado{changedCount !== 1 ? 's' : ''}
+                    </span>
+                  )}
+                </div>
+
+                {/* Contact List */}
+                <div className="flex-1 overflow-y-auto min-h-[250px] max-h-[45vh] custom-scrollbar space-y-2">
+                  <AnimatePresence>
+                    {filteredContacts.map((contact, idx) => (
+                      <motion.div
+                        key={contact.id}
+                        layout
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, x: -100 }}
+                        transition={{ delay: idx * 0.02 }}
+                        className={`glass rounded-xl p-3.5 group transition-all ${contact.newName !== contact.originalName
+                            ? 'border-indigo-500/20 bg-indigo-500/5'
+                            : ''
+                          }`}
+                      >
+                        {editingContactId === contact.id && applyMode === 'individual' ? (
+                          /* Editing mode */
+                          <div className="space-y-2">
+                            <input
+                              autoFocus
+                              type="text"
+                              value={contact.newName || ''}
+                              onChange={(e) => updateContactName(contact.id, e.target.value)}
+                              onBlur={() => setEditingContactId(null)}
+                              onKeyDown={(e) => { if (e.key === 'Enter') setEditingContactId(null); }}
+                              className="w-full bg-white/10 border border-indigo-500/30 rounded-lg px-3 py-2 text-sm text-white focus:ring-2 focus:ring-indigo-500/30 transition-all"
+                            />
+                            <p className="text-[11px] text-white/30">
+                              Original: {contact.originalName} • {contact.tel[0] || 'Sem número'}
+                            </p>
+                          </div>
+                        ) : (
+                          /* Display mode */
+                          <div className="flex items-center justify-between">
+                            <div
+                              className={`min-w-0 flex-1 ${applyMode === 'individual' ? 'cursor-pointer' : ''}`}
+                              onClick={() => {
+                                if (applyMode === 'individual') {
+                                  setEditingContactId(contact.id);
+                                }
+                              }}
+                            >
+                              <div className="font-medium text-white/90 truncate flex items-center gap-2 text-sm">
+                                {contact.newName || contact.originalName}
+                                {contact.newName !== contact.originalName && (
+                                  <span className="text-[9px] bg-indigo-500/20 text-indigo-300 px-1.5 py-0.5 rounded-md border border-indigo-500/20 font-semibold uppercase tracking-wider">
+                                    Editado
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-white/30 truncate mt-0.5">
+                                {contact.originalName !== contact.newName && (
+                                  <span className="text-white/20 line-through mr-1">{contact.originalName}</span>
+                                )}
+                                {contact.tel[0] || 'Sem número'}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                              {applyMode === 'individual' && (
+                                <button
+                                  onClick={() => setEditingContactId(contact.id)}
+                                  className="p-1.5 rounded-lg hover:bg-white/10 transition-colors"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5 text-white/40" />
+                                </button>
+                              )}
+                              <button
+                                onClick={() => removeContact(contact.id)}
+                                className="p-1.5 rounded-lg hover:bg-red-500/20 transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 text-white/30 hover:text-red-400" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </motion.div>
+                    ))}
+                  </AnimatePresence>
+                </div>
+
+                {/* Bottom Actions */}
+                <div className="pt-2 space-y-3 pb-4">
+                  {isSupported && (
+                    <button
+                      id="btn-add-more"
+                      onClick={handleAddMore}
+                      className="w-full glass text-white/50 hover:text-white/70 font-medium py-3 px-4 rounded-xl flex items-center justify-center gap-2 text-sm transition-all hover:bg-white/10"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      Selecionar mais contatos
+                    </button>
+                  )}
                   <button
+                    id="btn-generate"
                     onClick={handleGenerateFile}
-                    className="w-full bg-indigo-600 hover:bg-indigo-700 active:scale-95 transition-all text-white font-semibold py-4 px-6 rounded-xl shadow-lg shadow-indigo-200 flex items-center justify-center gap-2"
+                    disabled={contacts.length === 0}
+                    className="w-full bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 active:scale-[0.97] transition-all text-white font-bold py-4 px-6 rounded-2xl shadow-xl shadow-indigo-500/20 flex items-center justify-center gap-2 disabled:opacity-40"
                   >
                     Gerar Arquivo de Atualização
                     <ArrowRight className="w-5 h-5" />
                   </button>
                   <button
                     onClick={() => setStep(1)}
-                    className="w-full mt-3 text-slate-500 text-sm font-medium hover:text-slate-700 py-2"
+                    className="w-full text-white/30 text-sm font-medium hover:text-white/50 py-2 transition-colors"
                   >
                     Voltar
                   </button>
@@ -270,65 +555,80 @@ export default function App() {
               </motion.div>
             )}
 
-            {/* STEP 3: EXPORT */}
+            {/* === STEP 3: EXPORT === */}
             {step === 3 && (
               <motion.div
                 key="step3"
                 initial={{ opacity: 0, scale: 0.95 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.95 }}
-                className="space-y-8 text-center py-8"
+                transition={{ duration: 0.3 }}
+                className="space-y-8 text-center py-6"
               >
-                <div className="w-20 h-20 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto mb-6">
-                  <Check className="w-10 h-10" />
+                {/* Success Icon */}
+                <div className="relative w-24 h-24 mx-auto">
+                  <div className="absolute inset-0 bg-green-500/20 rounded-full animate-ping" />
+                  <div className="relative w-24 h-24 bg-gradient-to-br from-green-500 to-emerald-600 rounded-full flex items-center justify-center shadow-2xl shadow-green-500/30">
+                    <Check className="w-12 h-12 text-white" />
+                  </div>
                 </div>
 
                 <div className="space-y-2">
-                  <h2 className="text-2xl font-bold text-slate-900">Tudo pronto!</h2>
-                  <p className="text-slate-500">
-                    Seu arquivo com {processedContacts.length} contatos atualizados foi gerado.
+                  <h2 className="text-2xl font-extrabold gradient-text">Tudo pronto!</h2>
+                  <p className="text-white/50 text-sm">
+                    Arquivo com <strong className="text-white/70">{contacts.length} contatos</strong> gerado.
+                    {changedCount > 0 && (
+                      <span className="text-indigo-400"> ({changedCount} alterado{changedCount !== 1 ? 's' : ''})</span>
+                    )}
                   </p>
                 </div>
 
+                {/* Download Button */}
                 <button
+                  id="btn-download"
                   onClick={handleDownload}
-                  className="w-full bg-green-600 hover:bg-green-700 active:scale-95 transition-all text-white font-bold py-5 px-6 rounded-2xl shadow-xl shadow-green-200 flex items-center justify-center gap-3 text-lg animate-pulse"
+                  className="w-full bg-gradient-to-r from-green-600 to-emerald-500 hover:from-green-500 hover:to-emerald-400 active:scale-[0.97] transition-all text-white font-bold py-5 px-6 rounded-2xl shadow-2xl shadow-green-500/20 flex items-center justify-center gap-3 text-lg pulse-glow"
                 >
                   <Download className="w-6 h-6" />
                   Baixar Arquivo .vcf
                 </button>
 
-                <div className="bg-slate-50 rounded-2xl p-6 text-left border border-slate-100">
-                  <h3 className="font-semibold text-slate-900 mb-4 flex items-center gap-2">
-                    <Smartphone className="w-5 h-5 text-indigo-600" />
-                    Como instalar no iPhone:
+                {/* Instructions */}
+                <div className="glass rounded-2xl p-6 text-left space-y-4">
+                  <h3 className="font-bold text-white/90 flex items-center gap-2">
+                    <Smartphone className="w-5 h-5 text-indigo-400" />
+                    Como instalar:
                   </h3>
-                  <ol className="space-y-4 text-sm text-slate-600">
+                  <ol className="space-y-3 text-sm text-white/50">
                     <li className="flex gap-3">
-                      <span className="w-6 h-6 rounded-full bg-white border border-slate-200 flex items-center justify-center text-xs font-bold text-slate-700 shrink-0">1</span>
-                      <span>Clique no botão acima para baixar o arquivo <strong>contatos_atualizados.vcf</strong>.</span>
+                      <span className="w-6 h-6 rounded-full bg-white/10 flex items-center justify-center text-xs font-bold text-white/60 shrink-0">1</span>
+                      <span>Baixe o arquivo <strong className="text-white/70">contatos_atualizados.vcf</strong>.</span>
                     </li>
                     <li className="flex gap-3">
-                      <span className="w-6 h-6 rounded-full bg-white border border-slate-200 flex items-center justify-center text-xs font-bold text-slate-700 shrink-0">2</span>
-                      <span>Abra o arquivo baixado. O iOS perguntará se deseja adicionar os contatos.</span>
+                      <span className="w-6 h-6 rounded-full bg-white/10 flex items-center justify-center text-xs font-bold text-white/60 shrink-0">2</span>
+                      <span>Abra o arquivo. O sistema perguntará se deseja adicionar os contatos.</span>
                     </li>
                     <li className="flex gap-3">
-                      <span className="w-6 h-6 rounded-full bg-white border border-slate-200 flex items-center justify-center text-xs font-bold text-slate-700 shrink-0">3</span>
-                      <span>Toque em <strong>"Adicionar Todos os {processedContacts.length} Contatos"</strong> e depois em <strong>"Atualizar Contatos"</strong> (Merge).</span>
+                      <span className="w-6 h-6 rounded-full bg-white/10 flex items-center justify-center text-xs font-bold text-white/60 shrink-0">3</span>
+                      <span>Toque em <strong className="text-white/70">"Adicionar Todos os {contacts.length} Contatos"</strong> e selecione <strong className="text-white/70">"Atualizar"</strong>.</span>
                     </li>
                   </ol>
                 </div>
 
                 <button
+                  id="btn-restart"
                   onClick={() => {
                     setStep(1);
                     setContacts([]);
                     setBaseName('');
                     setAutoNumber(false);
+                    setSearchQuery('');
+                    setEditingContactId(null);
+                    setApplyMode('all');
                   }}
-                  className="text-indigo-600 font-medium text-sm hover:underline"
+                  className="text-indigo-400 font-medium text-sm hover:text-indigo-300 transition-colors"
                 >
-                  Começar novo processo
+                  ✨ Começar novo processo
                 </button>
               </motion.div>
             )}
@@ -339,4 +639,3 @@ export default function App() {
     </div>
   );
 }
-
